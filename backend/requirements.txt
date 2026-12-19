@@ -10,3 +10,4 @@ psycopg[binary]
 pydantic-settings
 redis
 structlog
+prometheus-client

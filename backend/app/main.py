@@ -2,11 +2,13 @@ import time
 import uuid
 
 import structlog
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.logging_config import configure_logging
+from app.metrics import collect_queue_depth
 from app.models import Job, JobLog, JobStatus
 from app.queue import enqueue_job
 from app.schemas import JobCreate, JobRead, LogRead
@@ -73,3 +75,10 @@ def get_job_logs(job_id: uuid.UUID, db: Session = Depends(get_db)):
         log.warning("job_not_found", job_id=str(job_id))
         raise HTTPException(status_code=404, detail="job not found")
     return db.query(JobLog).filter(JobLog.job_id == job_id).order_by(JobLog.timestamp).all()
+
+
+@app.get("/metrics")
+def metrics():
+    """Prometheus scrape target — queue depth, computed fresh on every call."""
+    collect_queue_depth()
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
