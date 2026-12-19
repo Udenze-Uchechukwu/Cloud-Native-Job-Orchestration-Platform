@@ -6,10 +6,12 @@ import time
 import uuid
 
 import structlog
+from prometheus_client import start_http_server
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.logging_config import configure_logging
+from app.metrics import job_duration_seconds, jobs_completed_total
 from app.models import Job, JobLog, JobStatus, LogStream
 from app.queue import clear_retry, dequeue_job, schedule_retry
 
@@ -64,11 +66,13 @@ def process_job(job_id: str, db: Session) -> None:
     db.commit()
     log.info("job_started", job_id=job_id, command=job.command)
 
+    start = time.monotonic()
     try:
         returncode, stdout, stderr = run_command(job.command, job.timeout_seconds)
     except Exception as exc:
         log.error("job_execution_error", job_id=job_id, error=str(exc))
         returncode, stdout, stderr = -1, "", f"worker error: {exc}"
+    job_duration_seconds.observe(time.monotonic() - start)
 
     job.attempts += 1
 
@@ -89,6 +93,7 @@ def process_job(job_id: str, db: Session) -> None:
         job.status = JobStatus.SUCCEEDED.value
         db.commit()
         log.info("job_succeeded", job_id=job_id, attempts=job.attempts)
+        jobs_completed_total.labels(status="succeeded").inc()
         return
 
     if job.attempts < MAX_RETRIES:
@@ -105,11 +110,13 @@ def process_job(job_id: str, db: Session) -> None:
         job.status = JobStatus.FAILED.value
         db.commit()
         log.error("job_failed", job_id=job_id, attempts=job.attempts)
+        jobs_completed_total.labels(status="failed").inc()
 
 
 def main() -> None:
     """Block on the main queue forever, processing one job at a time."""
     configure_logging()
+    start_http_server(9100)
     log.info("worker_started")
     while True:
         job_id = dequeue_job()
